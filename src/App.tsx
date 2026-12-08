@@ -6,6 +6,9 @@ type Expense = {
   readonly amount: string
 }
 
+const formatAmount = (amount: number): string =>
+  Number.isInteger(amount) ? String(amount) : amount.toFixed(2)
+
 function App() {
   return <Home />
 }
@@ -47,7 +50,7 @@ function Home() {
           ))}
           <tr>
             <td>Total</td>
-            <td>{total}</td>
+            <td>{formatAmount(total)}</td>
           </tr>
         </tbody>
       </table>
