@@ -13,12 +13,12 @@ function App() {
 function Home() {
   const [name, setName] = useState('')
   const [amount, setAmount] = useState('')
-  const [expense, setExpense] = useState<Expense | undefined>(undefined)
+  const [expenses, setExpenses] = useState<ReadonlyArray<Expense>>([])
 
-  const total = expense ? Number(expense.amount) : 0
+  const total = expenses.reduce((sum, expense) => sum + Number(expense.amount), 0)
 
   const addExpense = () => {
-    setExpense({ name, amount })
+    setExpenses([...expenses, { name, amount }])
     setName('')
     setAmount('')
   }
@@ -39,12 +39,12 @@ function Home() {
       <button onClick={addExpense}>Add</button>
       <table>
         <tbody>
-          {expense && (
-            <tr>
+          {expenses.map((expense, index) => (
+            <tr key={index}>
               <td>{expense.name}</td>
               <td>{expense.amount}</td>
             </tr>
-          )}
+          ))}
           <tr>
             <td>Total</td>
             <td>{total}</td>
