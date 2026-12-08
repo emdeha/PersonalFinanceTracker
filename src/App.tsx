@@ -17,6 +17,12 @@ function Home() {
 
   const total = expense ? Number(expense.amount) : 0
 
+  const addExpense = () => {
+    setExpense({ name, amount })
+    setName('')
+    setAmount('')
+  }
+
   return (
     <>
       <div>Home</div>
@@ -30,7 +36,7 @@ function Home() {
         value={amount}
         onChange={(event) => setAmount(event.target.value)}
       />
-      <button onClick={() => setExpense({ name, amount })}>Add</button>
+      <button onClick={addExpense}>Add</button>
       <table>
         <tbody>
           {expense && (
