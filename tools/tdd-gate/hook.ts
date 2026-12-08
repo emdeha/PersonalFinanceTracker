@@ -7,6 +7,7 @@ import {
   hashProjectFiles,
   loadRun,
   productionChangedSinceLastLook,
+  projectRootOf,
   readProductionSources,
   rememberAgent,
   runAllTests,
@@ -26,7 +27,7 @@ const textOf = (value: unknown): string => (typeof value === 'string' ? value : 
 const objectOf = (value: unknown): Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? { ...value } : {}
 
-const projectDirOf = (input: HookInput): string => process.env['CLAUDE_PROJECT_DIR'] ?? textOf(input['cwd'])
+const projectDirOf = (input: HookInput): string => projectRootOf(textOf(input['cwd']) || process.cwd())
 
 const agentIdOf = (input: HookInput): string => textOf(input['agent_id']) || 'main-session'
 
@@ -92,6 +93,13 @@ const collectEvidence = async (options: { readonly projectDir: string; readonly 
   }
 }
 
+const verdictOf = (run: RunState): string => {
+  if (run.phase === 'red') {
+    return 'green-verified'
+  }
+  return run.phase === 'start' ? 'stopped-before-red' : run.phase
+}
+
 const verifyReport = async (options: {
   readonly projectDir: string
   readonly run: RunState
@@ -104,7 +112,7 @@ const verifyReport = async (options: {
   if (decision.allow && run.phase !== 'reported') {
     const closed: RunState = run.phase === 'red' ? { ...run, phase: 'reported' } : run
     saveRun({ projectDir, run: closed })
-    archiveRun({ projectDir, run: closed, verdict: run.phase === 'red' ? 'green-verified' : run.phase })
+    archiveRun({ projectDir, run: closed, verdict: verdictOf(run) })
   }
   return decision
 }

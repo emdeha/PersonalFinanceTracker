@@ -83,6 +83,12 @@ describe('Deciding whether tdd-next-test may hand back its report', () => {
     expect(decideStop({ run: redRun({ phase: 'start' }), lastMessage: reportWith() })).toEqual(blockedFor('cli.ts red'))
   })
 
+  it('allows an honest early stop before the red step ran', () => {
+    const lastMessage = 'Stopped at RED: the red step could not start'
+
+    expect(decideStop({ run: redRun({ phase: 'start' }), lastMessage })).toEqual({ allow: true })
+  })
+
   it('blocks while the target still fails', () => {
     expect(stopRed({ evidence: { after: [single, target, decimal, unit] } })).toEqual(
       blockedFor('The target still fails'),

@@ -30,7 +30,10 @@ The `tdd-next-test` agent is enforced by hooks in its own frontmatter (`.claude/
 - Run state is in `.tdd-gate/` (gitignored). Each finished run is archived as `.tdd-gate/runs/<agent_id>.json` with its verdict (`green-verified`, `none`, `rejected`, `abandoned`). Read it to check an agent's report.
 - In this app, a subagent delivers its report with the `SubagentHandback` tool **before** it stops. A `Stop` hook alone runs too late to hold the report back, so the gate also checks the hand-back call.
 - The gate fails closed: if the hook script crashes, the tool call is denied or the stop is blocked.
-- The gate supports one `tdd-next-test` run at a time. A second, parallel run takes over `.tdd-gate/agent`.
+- The gate finds the repository root with `git rev-parse --show-toplevel` from the working directory. It does not use `CLAUDE_PROJECT_DIR`: in a worktree session that variable points at the main checkout, so the hooks and the CLI would use different `.tdd-gate/` folders and `red` could never start. Each worktree has its own `.tdd-gate/`.
+- Within one checkout, the gate supports one `tdd-next-test` run at a time. A second, parallel run takes over `.tdd-gate/agent`. Run parallel agents in separate worktrees.
+- All checkouts share port 5173. If a dev server from another checkout is already running, Playwright reuses it and tests that checkout's code. The gate's title check cannot tell two checkouts of this app apart.
+- An agent that cannot start (for example, `red` fails) may hand back a report that says "Stopped at <step>: <reason>". The run is archived as `stopped-before-red`. Production edits are impossible before RED, so nothing is claimed.
 - The gate's own tests: `npx vitest run -c tools/tdd-gate/vitest.config.ts`. The app's Vitest config excludes `tools/` and `.claude/`. Without the `.claude/` exclude, `npx vitest run` also collects the tests of every Claude Code worktree under `.claude/worktrees/`, and the guard counts would be wrong.
 - The style check is a line-based scan of the lines added since `red`, not a parser. It can miss a rule that spans lines, and it skips `as` in `import { a as b }`.
 - Project agent hooks are skipped until the folder is trusted in Claude Code.

@@ -171,7 +171,9 @@ export const decideStop = (options: StopOptions): Decision => {
 
   switch (run.phase) {
     case 'start':
-      return decisionFrom(['No failing test was verified. Run `node tools/tdd-gate/cli.ts red` (sandbox disabled).'])
+      return lastMessage.includes('Stopped at')
+        ? { allow: true }
+        : decisionFrom(['No failing test was verified. Run `node tools/tdd-gate/cli.ts red` (sandbox disabled).'])
     case 'red':
       return decideRedStop(options)
     case 'reported':

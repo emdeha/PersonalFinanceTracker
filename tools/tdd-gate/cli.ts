@@ -3,6 +3,7 @@ import {
   hashProjectFiles,
   loadRun,
   productionChangedSinceLastLook,
+  projectRootOf,
   readProductionSources,
   rememberProductionFingerprint,
   runAllTests,
@@ -13,7 +14,7 @@ import { recordTestRun } from './gate.ts'
 import type { RunState } from './stop.ts'
 import { selectRedTarget, type RedVerdict, type TestResult } from './verdicts.ts'
 
-const projectDir = process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd()
+const projectDir = projectRootOf(process.cwd())
 
 const fail = (message: string): never => {
   console.error(message)

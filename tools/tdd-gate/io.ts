@@ -9,6 +9,12 @@ import type { RunState } from './stop.ts'
 import type { TestResult } from './verdicts.ts'
 
 const DEV_SERVER_URL = 'http://localhost:5173'
+
+export const projectRootOf = (startDir: string): string => {
+  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: startDir, encoding: 'utf8' })
+  const root = result.status === 0 ? result.stdout.trim() : ''
+  return root === '' ? startDir : root
+}
 const PHASES: ReadonlySet<string> = new Set<Phase>(['start', 'red', 'reported', 'none', 'rejected', 'abandoned'])
 
 const stateDir = (projectDir: string): string => join(projectDir, '.tdd-gate')

@@ -11,12 +11,12 @@ hooks:
     - matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash|SubagentHandback"
       hooks:
         - type: command
-          command: 'node "${CLAUDE_PROJECT_DIR:-.}/tools/tdd-gate/hook.ts" pre-tool'
+          command: 'node "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/tdd-gate/hook.ts" pre-tool'
           timeout: 600
   Stop:
     - hooks:
         - type: command
-          command: 'node "${CLAUDE_PROJECT_DIR:-.}/tools/tdd-gate/hook.ts" stop'
+          command: 'node "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/tools/tdd-gate/hook.ts" stop'
           timeout: 600
 ---
 
