@@ -8,6 +8,14 @@ function Home() {
   return (
     <>
       <div>Home</div>
+      <table>
+        <tbody>
+          <tr>
+            <td>Total</td>
+            <td>0</td>
+          </tr>
+        </tbody>
+      </table>
     </>
   )
 }
