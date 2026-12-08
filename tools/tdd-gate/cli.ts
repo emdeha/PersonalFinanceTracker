@@ -1,4 +1,15 @@
-import { currentAgent, hashProtectedFiles, loadRun, runAllTests, runOneTest, saveRun } from './io.ts'
+import {
+  currentAgent,
+  hashProjectFiles,
+  loadRun,
+  productionChangedSinceLastLook,
+  readProductionSources,
+  rememberProductionFingerprint,
+  runAllTests,
+  runOneTest,
+  saveRun,
+} from './io.ts'
+import { recordTestRun } from './gate.ts'
 import type { RunState } from './stop.ts'
 import { selectRedTarget, type RedVerdict, type TestResult } from './verdicts.ts'
 
@@ -28,7 +39,13 @@ const nextRun = (options: {
   readonly baseline: ReadonlyArray<TestResult>
 }): RunState => {
   const { run, verdict, baseline } = options
-  const common = { ...run, baseline, testHashes: hashProtectedFiles(projectDir) }
+  const common = {
+    ...run,
+    baseline,
+    fileHashes: hashProjectFiles(projectDir),
+    productionSources: readProductionSources(projectDir),
+    events: [],
+  }
 
   switch (verdict.kind) {
     case 'none':
@@ -58,6 +75,7 @@ const red = async (requested: string | undefined): Promise<void> => {
   const verdict = firstVerdict.kind === 'target' ? await confirmAlone(firstVerdict.test) : firstVerdict
   const updated = nextRun({ run, verdict, baseline })
   saveRun({ projectDir, run: updated })
+  rememberProductionFingerprint(projectDir)
 
   const failing = baseline.filter((test) => test.status === 'failed').length
   console.log(`Baseline: ${baseline.length} tests, ${failing} failing.`)
@@ -68,6 +86,26 @@ const red = async (requested: string | undefined): Promise<void> => {
   console.log(updated.note)
   if (updated.phase === 'red') {
     console.log('RED is verified. Production files (src/, server/) are now open for edits. Tests stay read-only.')
+  }
+}
+
+const testTarget = async (): Promise<void> => {
+  const run = loadRun({ projectDir, agentId: currentAgent(projectDir) })
+  if (run.phase !== 'red' || !run.target) {
+    fail(`There is no verified target to test (phase: ${run.phase}).`)
+    return
+  }
+
+  const target = run.target
+  const codeChanged = productionChangedSinceLastLook(projectDir)
+  const alone = await runOneTest({ projectDir, test: target })
+  const result = alone.find((test) => test.title === target.title && test.line === target.line)
+  const passed = result?.status === 'passed'
+  saveRun({ projectDir, run: { ...run, events: recordTestRun({ events: run.events, codeChanged, passed }) } })
+
+  console.log(`Target ${describeTest(target)}: ${passed ? 'PASSED' : 'FAILED'}`)
+  if (!passed) {
+    console.log(result?.failure ?? 'The target did not run.')
   }
 }
 
@@ -90,10 +128,11 @@ const [command, argument] = process.argv.slice(2)
 
 const commands: Readonly<Record<string, () => Promise<void> | void>> = {
   red: () => red(argument),
+  test: testTarget,
   abandon: () => abandon(argument),
   status,
 }
 
-const chosen = commands[command ?? ''] ?? (() => fail('Usage: node tools/tdd-gate/cli.ts red [file:line] | abandon "<reason>" | status'))
+const chosen = commands[command ?? ''] ?? (() => fail('Usage: node tools/tdd-gate/cli.ts red [file:line] | test | abandon "<reason>" | status'))
 
 await Promise.resolve(chosen()).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)))

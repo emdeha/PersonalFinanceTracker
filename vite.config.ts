@@ -9,6 +9,6 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: 'vitest.setup.ts',
-    exclude: [...configDefaults.exclude, 'e2e/**', 'tools/**'],
+    exclude: [...configDefaults.exclude, 'e2e/**', 'tools/**', '.claude/**'],
   }
 } as UserConfig)

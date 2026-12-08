@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { classifyFile, type Phase } from './gate.ts'
+import { classifyRelativePath, type Phase } from './gate.ts'
 import { parsePlaywrightReport, parseVitestReport } from './reports.ts'
 import type { RunState } from './stop.ts'
 import type { TestResult } from './verdicts.ts'
@@ -30,7 +30,9 @@ const freshRun = (agentId: string): RunState => ({
   agentId,
   phase: 'start',
   baseline: [],
-  testHashes: {},
+  fileHashes: {},
+  productionSources: {},
+  events: [],
   note: '',
 })
 
@@ -44,8 +46,10 @@ const isRunState = (value: unknown): value is RunState =>
   PHASES.has(value.phase) &&
   'baseline' in value &&
   Array.isArray(value.baseline) &&
-  'testHashes' in value &&
-  typeof value.testHashes === 'object'
+  'fileHashes' in value &&
+  typeof value.fileHashes === 'object' &&
+  'events' in value &&
+  Array.isArray(value.events)
 
 export const loadRun = (options: { readonly projectDir: string; readonly agentId: string }): RunState => {
   const { projectDir, agentId } = options
@@ -151,21 +155,37 @@ export const runOneTest = async (options: {
     : runVitest({ projectDir, only: test.file })
 }
 
-export const hashProtectedFiles = (projectDir: string): Readonly<Record<string, string>> => {
-  const listing = run({ projectDir, command: 'git', args: ['ls-files', '-co', '--exclude-standard'] })
-  const protectedFiles = listing.output
-    .split('\n')
-    .filter((file) => file !== '')
-    .filter((file) => {
-      const kind = classifyFile(projectDir, join(projectDir, file))
-      return kind === 'test' || kind === 'process'
-    })
-    .filter((file) => existsSync(join(projectDir, file)))
+const projectFiles = (projectDir: string): ReadonlyArray<string> =>
+  run({ projectDir, command: 'git', args: ['ls-files', '-co', '--exclude-standard'] })
+    .output.split('\n')
+    .filter((file) => file !== '' && existsSync(join(projectDir, file)) && statSync(join(projectDir, file)).isFile())
     .sort()
 
-  return Object.fromEntries(
-    protectedFiles.map((file) => [file, createHash('sha256').update(readFileSync(join(projectDir, file))).digest('hex')]),
+const sha256 = (content: string | Buffer): string => createHash('sha256').update(content).digest('hex')
+
+export const hashProjectFiles = (projectDir: string): Readonly<Record<string, string>> =>
+  Object.fromEntries(projectFiles(projectDir).map((file) => [file, sha256(readFileSync(join(projectDir, file)))]))
+
+export const readProductionSources = (projectDir: string): Readonly<Record<string, string>> =>
+  Object.fromEntries(
+    projectFiles(projectDir)
+      .filter((file) => classifyRelativePath(file) === 'production')
+      .map((file) => [file, readFileSync(join(projectDir, file), 'utf8')]),
   )
+
+const fingerprintFile = (projectDir: string): string => join(stateDir(projectDir), 'production.sha256')
+
+const productionFingerprint = (projectDir: string): string =>
+  sha256(JSON.stringify(Object.entries(readProductionSources(projectDir))))
+
+export const rememberProductionFingerprint = (projectDir: string): void =>
+  writeStateFile({ path: fingerprintFile(projectDir), content: productionFingerprint(projectDir) })
+
+export const productionChangedSinceLastLook = (projectDir: string): boolean => {
+  const previous = existsSync(fingerprintFile(projectDir)) ? readFileSync(fingerprintFile(projectDir), 'utf8') : ''
+  const changed = previous !== productionFingerprint(projectDir)
+  rememberProductionFingerprint(projectDir)
+  return changed
 }
 
 export const changedFiles = (options: {

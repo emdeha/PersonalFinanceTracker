@@ -1,109 +1,247 @@
 import { describe, expect, it } from 'vitest'
+import type { RunEvent } from './gate.ts'
 import { decideStop, type GreenEvidence, type RunState } from './stop.ts'
 import type { TestResult } from './verdicts.ts'
 
-const target: TestResult = {
+const MATCHER_FAILURE = 'Error: expect(locator).toHaveCount(expected) failed\nExpected: 2\nReceived: 1'
+
+const e2eTest = (overrides?: Partial<TestResult>): TestResult => ({
   runner: 'e2e',
   file: 'e2e/add-expense.spec.ts',
-  line: 68,
-  title: 'Adding multiple expenses',
-  status: 'failed',
-  failure: 'Error: expect(locator).toHaveCount(expected) failed',
-}
+  line: 54,
+  title: 'Adding an expense',
+  status: 'passed',
+  failure: '',
+  ...overrides,
+})
+
+const single = e2eTest()
+const target = e2eTest({ line: 68, title: 'Adding multiple expenses', status: 'failed', failure: MATCHER_FAILURE })
+const targetPassing = e2eTest({ line: 68, title: 'Adding multiple expenses' })
+const decimal = e2eTest({ line: 79, title: 'decimal', status: 'failed', failure: 'Error: expect(x).toHaveText() failed' })
+const unit: TestResult = { ...e2eTest(), runner: 'vitest', file: 'src/App.test.tsx', line: 5, title: 'App renders Home' }
+
+const BEFORE_SOURCE = 'const total = 0\n'
+const AFTER_SOURCE = 'const total = 0\nconst expenses: ReadonlyArray<string> = []\n'
+
+const change: RunEvent = { kind: 'change' }
+const passedTest: RunEvent = { kind: 'test', passed: true }
 
 const redRun = (overrides?: Partial<RunState>): RunState => ({
   agentId: 'agent-1',
   phase: 'red',
   target,
-  baseline: [target],
-  testHashes: { 'e2e/add-expense.spec.ts': 'abc' },
+  baseline: [single, target, decimal, unit],
+  fileHashes: {},
+  productionSources: { 'src/App.tsx': BEFORE_SOURCE },
+  events: [change, passedTest],
   note: '',
   ...overrides,
 })
 
-const cleanEvidence = (overrides?: Partial<GreenEvidence>): GreenEvidence => ({
-  guardViolations: [],
-  changedTestFiles: [],
+const greenEvidence = (overrides?: Partial<GreenEvidence>): GreenEvidence => ({
+  after: [single, targetPassing, decimal, unit],
+  changedFiles: ['src/App.tsx'],
+  productionSources: { 'src/App.tsx': AFTER_SOURCE },
   failedChecks: [],
   ...overrides,
 })
 
-const COMPLETE_REPORT = [
-  'Test: Adding multiple expenses (e2e/add-expense.spec.ts:68)',
-  'RED:      failed on toHaveCount - only one row',
-  'GREEN:    obvious - src/App.tsx keeps a list',
-  'REFACTOR: no refactoring needed - already small',
-  'GUARD:    e2e 4/10, vitest 1/1; only the target changed state',
-  'CHECKS:   tsc ok, lint ok',
-  'Next on the list: Adding an expense with a decimal amount (e2e/add-expense.spec.ts:79)',
-  'Suggested commit: feat: add multiple expenses',
-].join('\n')
+const REPORT_LINES = {
+  test: 'Test: Adding multiple expenses (e2e/add-expense.spec.ts:68)',
+  red: 'RED:      failed on toHaveCount - only one row',
+  green: 'GREEN:    obvious - src/App.tsx keeps a list',
+  refactor: 'REFACTOR: no refactoring needed - already small',
+  guard: 'GUARD:    e2e 2/3, vitest 1/1; only the target changed state',
+  checks: 'CHECKS:   tsc ok, lint ok',
+  next: 'Next on the list: decimal (e2e/add-expense.spec.ts:79)',
+  commit: 'Suggested commit: feat: add multiple expenses',
+}
 
-describe('Deciding whether tdd-next-test may stop', () => {
-  it('blocks a stop before the red step ran', () => {
-    const decision = decideStop({ run: redRun({ phase: 'start' }), lastMessage: COMPLETE_REPORT })
+const reportWith = (overrides?: Partial<typeof REPORT_LINES>): string =>
+  Object.values({ ...REPORT_LINES, ...overrides }).join('\n')
 
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('cli.ts red') })
+const stopRed = (options?: {
+  readonly run?: Partial<RunState>
+  readonly evidence?: Partial<GreenEvidence>
+  readonly report?: string
+}) =>
+  decideStop({
+    run: redRun(options?.run),
+    evidence: greenEvidence(options?.evidence),
+    lastMessage: options?.report ?? reportWith(),
   })
 
-  it('allows a stop after a verified red, a clean guard and a complete report', () => {
-    const decision = decideStop({ run: redRun(), evidence: cleanEvidence(), lastMessage: COMPLETE_REPORT })
+const blockedFor = (reasonPart: string) => ({ allow: false, reason: expect.stringContaining(reasonPart) })
 
-    expect(decision).toEqual({ allow: true })
+describe('Deciding whether tdd-next-test may hand back its report', () => {
+  it('allows a verified green with a report that matches the evidence', () => {
+    expect(stopRed()).toEqual({ allow: true })
   })
 
-  it('blocks a stop while the guard finds problems, and lists every problem', () => {
-    const evidence = cleanEvidence({
-      guardViolations: ['The target still fails: expected 2 rows'],
-      changedTestFiles: ['e2e/add-expense.spec.ts'],
-      failedChecks: ['npm run lint'],
+  it('blocks before the red step ran', () => {
+    expect(decideStop({ run: redRun({ phase: 'start' }), lastMessage: reportWith() })).toEqual(blockedFor('cli.ts red'))
+  })
+
+  it('blocks while the target still fails', () => {
+    expect(stopRed({ evidence: { after: [single, target, decimal, unit] } })).toEqual(
+      blockedFor('The target still fails'),
+    )
+  })
+
+  it('blocks when another test changed state', () => {
+    const decimalPassing = { ...decimal, status: 'passed' as const, failure: '' }
+
+    expect(stopRed({ evidence: { after: [single, targetPassing, decimalPassing, unit] } })).toEqual(
+      blockedFor('reduce the change'),
+    )
+  })
+
+  it.each(['package.json', 'e2e/add-expense.spec.ts', '.claude/agents/tdd-next-test.md'])(
+    'blocks when %s changed',
+    (file) => {
+      expect(stopRed({ evidence: { changedFiles: ['src/App.tsx', file] } })).toEqual(
+        blockedFor(`${file} was changed`),
+      )
+    },
+  )
+
+  it('blocks when a check fails', () => {
+    expect(stopRed({ evidence: { failedChecks: ['npm run lint'] } })).toEqual(blockedFor('npm run lint failed'))
+  })
+
+  it('blocks when the evidence is missing', () => {
+    expect(decideStop({ run: redRun(), lastMessage: reportWith() })).toEqual(blockedFor('could not collect evidence'))
+  })
+})
+
+describe('Checking the report against the evidence', () => {
+  it('blocks a report without a required line', () => {
+    expect(stopRed({ report: reportWith({ refactor: '' }) })).toEqual(blockedFor('no "REFACTOR:" line'))
+  })
+
+  it('blocks a report that names a different test than the verified target', () => {
+    const report = reportWith({ test: 'Test: decimal (e2e/add-expense.spec.ts:79)' })
+
+    expect(stopRed({ report })).toEqual(blockedFor('must name the verified target e2e/add-expense.spec.ts:68'))
+  })
+
+  it('blocks a RED line that does not name the assertion that failed', () => {
+    expect(stopRed({ report: reportWith({ red: 'RED: it failed' }) })).toEqual(blockedFor('toHaveCount'))
+  })
+
+  it('blocks a GUARD line whose counts differ from the real run', () => {
+    const report = reportWith({ guard: 'GUARD: e2e 3/3, vitest 1/1; only the target changed state' })
+
+    expect(stopRed({ report })).toEqual(blockedFor('e2e 2/3, vitest 1/1'))
+  })
+
+  it('blocks a "Next on the list" line that is not the real next failing test', () => {
+    expect(stopRed({ report: reportWith({ next: 'Next on the list: none' }) })).toEqual(
+      blockedFor('e2e/add-expense.spec.ts:79'),
+    )
+  })
+
+  it('expects "none" as the next test when nothing fails any more', () => {
+    const run = { baseline: [single, target, unit] }
+    const evidence = { after: [single, targetPassing, unit] }
+    const guard = 'GUARD: e2e 2/2, vitest 1/1; only the target changed state'
+
+    expect(stopRed({ run, evidence, report: reportWith({ guard, next: 'Next on the list: none' }) })).toEqual({
+      allow: true,
     })
-
-    const decision = decideStop({ run: redRun(), evidence, lastMessage: COMPLETE_REPORT })
-
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('The target still fails') })
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('e2e/add-expense.spec.ts was changed') })
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('npm run lint failed') })
+    expect(stopRed({ run, evidence, report: reportWith({ guard }) })).toEqual(blockedFor('"none"'))
   })
 
-  it('blocks a stop when the report misses a required line', () => {
-    const report = COMPLETE_REPORT.replace(/^REFACTOR:.*$/m, '')
+  it('blocks a report that does not name a changed production file', () => {
+    const evidence = {
+      changedFiles: ['src/App.tsx', 'src/total.ts'],
+      productionSources: { 'src/App.tsx': AFTER_SOURCE, 'src/total.ts': 'export const ZERO = 0\n' },
+    }
 
-    const decision = decideStop({ run: redRun(), evidence: cleanEvidence(), lastMessage: report })
+    expect(stopRed({ evidence })).toEqual(blockedFor('src/total.ts'))
+  })
+})
 
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('REFACTOR:') })
+describe('Checking the REFACTOR step against what happened', () => {
+  it('blocks "no refactoring needed" when code changed after the target passed', () => {
+    expect(stopRed({ run: { events: [change, passedTest, change, passedTest] } })).toEqual(
+      blockedFor('1 refactoring step'),
+    )
   })
 
-  it('blocks a stop when the report names a different test than the verified target', () => {
-    const report = COMPLETE_REPORT.replace('add-expense.spec.ts:68)', 'add-expense.spec.ts:79)')
+  it('allows a refactoring report when each step was followed by a passing test', () => {
+    const report = reportWith({ refactor: 'REFACTOR: extracted the total into sumAmounts' })
 
-    const decision = decideStop({ run: redRun(), evidence: cleanEvidence(), lastMessage: report })
-
-    expect(decision).toEqual({ allow: false, reason: expect.stringContaining('e2e/add-expense.spec.ts:68') })
+    expect(stopRed({ run: { events: [change, passedTest, change, passedTest] }, report })).toEqual({ allow: true })
   })
 
-  it('allows a stop after the report was already verified and handed back', () => {
-    const run = redRun({ phase: 'reported' })
+  it('blocks a refactoring report when no code changed after the target passed', () => {
+    const report = reportWith({ refactor: 'REFACTOR: extracted the total into sumAmounts' })
 
-    expect(decideStop({ run, lastMessage: '' })).toEqual({ allow: true })
+    expect(stopRed({ report })).toEqual(blockedFor('no change after the target passed'))
   })
 
-  it('allows a stop when the list is empty and the report says so', () => {
-    const run = redRun({ phase: 'none', target: undefined })
+  it('blocks when the last change was not followed by a passing target test', () => {
+    expect(stopRed({ run: { events: [change] } })).toEqual(blockedFor('cli.ts test'))
+    expect(stopRed({ run: { events: [change, passedTest, change, { kind: 'test', passed: false }] } })).toEqual(
+      blockedFor('cli.ts test'),
+    )
+  })
+})
 
-    expect(decideStop({ run, lastMessage: 'No failing tests on the list' })).toEqual({ allow: true })
+describe('Checking the code style of the added lines', () => {
+  it.each([
+    ['const total: any = 0', 'any'],
+    ['const expense = value as Expense', 'type assertion'],
+    ['let total = 0', 'let'],
+    ['var total = 0', 'let'],
+    ['expenses.push(expense)', 'mutat'],
+    ['expenses.splice(0, 1)', 'mutat'],
+    ['// add the expense', 'comment'],
+    ['const total = 0 // zero', 'comment'],
+    ['{/* the list */}', 'comment'],
+    ['// @ts-ignore', '@ts-ignore'],
+  ])('blocks the added line `%s`', (line, reasonPart) => {
+    const evidence = { productionSources: { 'src/App.tsx': `${BEFORE_SOURCE}${line}\n` } }
+
+    expect(stopRed({ evidence })).toEqual(blockedFor(reasonPart))
   })
 
   it.each([
-    ['rejected', 'The red step rejected the test'],
-    ['abandoned', 'out of reach'],
-  ] as const)('allows a %s run to stop when the report says where it stopped', (phase, note) => {
-    const run = redRun({ phase, note })
+    "const STATES = ['a', 'b'] as const",
+    'const sorted = [...expenses].sort(byName)',
+    "const url = 'http://localhost:5173'",
+    'const company = anyone',
+  ])('allows the added line `%s`', (line) => {
+    const evidence = { productionSources: { 'src/App.tsx': `${BEFORE_SOURCE}${line}\n` } }
 
-    expect(decideStop({ run, lastMessage: `Stopped at RED: ${note}` })).toEqual({ allow: true })
-    expect(decideStop({ run, lastMessage: 'All done!' })).toEqual({
-      allow: false,
-      reason: expect.stringContaining('Stopped at'),
+    expect(stopRed({ evidence })).toEqual({ allow: true })
+  })
+
+  it('does not blame lines that were already there before the run', () => {
+    const run = { productionSources: { 'src/App.tsx': 'let legacy = 0\n' } }
+    const evidence = { productionSources: { 'src/App.tsx': 'let legacy = 0\nconst total = 0\n' } }
+
+    expect(stopRed({ run, evidence })).toEqual({ allow: true })
+  })
+})
+
+describe('Ending a run without a green target', () => {
+  it('allows a stop after the report was already verified and handed back', () => {
+    expect(decideStop({ run: redRun({ phase: 'reported' }), lastMessage: '' })).toEqual({ allow: true })
+  })
+
+  it('allows a stop when the list is empty and the report says so', () => {
+    expect(decideStop({ run: redRun({ phase: 'none' }), lastMessage: 'No failing tests on the list' })).toEqual({
+      allow: true,
     })
+  })
+
+  it.each(['rejected', 'abandoned'] as const)('allows a %s run to stop when the report says where it stopped', (phase) => {
+    const run = redRun({ phase })
+
+    expect(decideStop({ run, lastMessage: 'Stopped at RED: out of reach' })).toEqual({ allow: true })
+    expect(decideStop({ run, lastMessage: 'All done!' })).toEqual(blockedFor('Stopped at'))
   })
 })

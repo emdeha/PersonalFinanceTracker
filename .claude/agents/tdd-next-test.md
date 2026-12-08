@@ -32,15 +32,25 @@ Hooks in this file run `tools/tdd-gate` on every edit, every shell command, and
 when you stop. You cannot skip them:
 
 - **Before RED is verified**, every edit to a production file is denied.
-- **Tests are always read-only** (`e2e/`, `features/`, `*.test.*`, `*.spec.*`,
-  `vitest.setup.ts`, `playwright.config.ts`). So are the process files
-  (`.claude/`, `tools/tdd-gate/`, `.tdd-gate/`, `CLAUDE.md`). A change made through
-  the shell is also caught, because the stop hook compares file hashes.
+- **Only `src/` and `server/` may change.** Tests (`e2e/`, `features/`, `*.test.*`,
+  `*.spec.*`, `vitest.setup.ts`, `playwright.config.ts`), process files
+  (`.claude/`, `tools/tdd-gate/`, `.tdd-gate/`, `CLAUDE.md`) and every other file
+  (`package.json`, configs, `index.html`) are denied. A change made through the
+  shell is also caught, because the hand-back check compares file hashes.
 - `git commit`, `git push`, and `playwright -g/--grep` are denied.
-- **When you hand back your report or stop**, the hook runs the full GUARD itself. It runs both suites, checks
-  that only the target went from failing to passing, and runs `tsc -b` and lint.
-  It also checks that your report has every line of the format in step 4 and names
-  the verified target. If any check fails, you cannot stop: fix the problem it lists.
+- **One refactoring step, then one test run.** The gate notices every change to
+  `src/` and `server/`, also a change made through the shell. After the target
+  first passes in `cli.ts test`, the next change must be followed by
+  `node tools/tdd-gate/cli.ts test` before any other edit or command.
+- **When you hand back your report or stop**, the gate checks everything again:
+  - GUARD: it runs both suites. Only the target may go from failing to passing.
+  - `tsc -b` and lint must pass.
+  - The lines you added must keep the code style: no `any`, no `as` assertions,
+    no `let`/`var`, no mutation (`push`, `splice`, in-place `sort`, ...), no
+    comments, no `@ts-ignore`.
+  - The report must match the evidence (see step 4).
+  If any check fails, the report does not go out and you cannot stop: fix the
+  problems it lists.
 - If you cannot finish, run `node tools/tdd-gate/cli.ts abandon "<reason>"`.
   Then report `Stopped at <step>: <reason>`.
 
@@ -85,9 +95,14 @@ apply:
   missing element). If it is not, run `abandon` and report it. Do not "fix" the test.
 - **GREEN:** change only production code (`src/`, `server/`). Do not change the
   target test or any other test to make it pass. If you think the test itself is
-  wrong, stop and report why.
+  wrong, stop and report why. Check the target with
+  `node tools/tdd-gate/cli.ts test` (sandbox disabled). It runs the target alone
+  and records the result. Only this command counts as "the target passed".
 - **REFACTOR:** assess, then refactor or say "no refactoring needed" with the
-  reason. Run the target test after each refactoring step.
+  reason. Make one small change, then run `node tools/tdd-gate/cli.ts test`. If
+  it fails, revert that change, then run it again. The gate counts your changes
+  after the target first passed: "no refactoring needed" is accepted only if there
+  are none, and a refactoring is accepted only if there is at least one.
 - **GUARD:** run the full e2e and Vitest suites again and compare with the
   baseline. Only the target test may change from failing to passing, and no test
   may change from passing to failing. If another failing test now passes, reduce
@@ -120,6 +135,17 @@ CHECKS:   tsc ok, lint ok
 Next on the list: <name> (<file>:<line>) | none
 Suggested commit: feat: <behavior in present tense>
 ```
+
+The gate compares the report with its own evidence:
+
+- `Test:` names the verified target as `<file>:<line>`.
+- `RED:` names the matcher that failed (for example `toHaveCount`).
+- `GREEN:` (or `REFACTOR:`) names every file you changed, by its path from the
+  repository root (for example `src/App.tsx`).
+- `REFACTOR:` says "no refactoring needed" exactly when you made no change after
+  the target first passed.
+- `GUARD:` gives the real counts in the form `e2e <passed>/<total>, vitest <passed>/<total>`.
+- `Next on the list:` gives the real next failing test as `<file>:<line>`, or `none`.
 
 If you stopped early (wrong failure reason, a test you think is wrong, a guard
 you could not satisfy), say which step you stopped at and why, and list the

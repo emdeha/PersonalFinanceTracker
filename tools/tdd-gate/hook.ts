@@ -4,14 +4,15 @@ import {
   archiveRun,
   changedFiles,
   failedChecks,
-  hashProtectedFiles,
+  hashProjectFiles,
   loadRun,
+  productionChangedSinceLastLook,
+  readProductionSources,
   rememberAgent,
   runAllTests,
   saveRun,
 } from './io.ts'
 import { decideStop, type GreenEvidence, type RunState } from './stop.ts'
-import { evaluateGuard } from './verdicts.ts'
 
 type HookInput = Readonly<Record<string, unknown>>
 
@@ -47,7 +48,7 @@ const preTool = async (input: HookInput): Promise<void> => {
   const projectDir = projectDirOf(input)
   const agentId = agentIdOf(input)
   rememberAgent({ projectDir, agentId })
-  const run = loadRun({ projectDir, agentId })
+  const run = withObservedChange({ projectDir, run: loadRun({ projectDir, agentId }) })
 
   if (textOf(input['tool_name']) === HANDBACK_TOOL) {
     const report = textOf(objectOf(input['tool_input'])['message'])
@@ -61,6 +62,7 @@ const preTool = async (input: HookInput): Promise<void> => {
   const decision = decideToolUse({
     projectDir,
     phase: run.phase,
+    events: run.events,
     toolName: textOf(input['tool_name']),
     toolInput: objectOf(input['tool_input']),
   })
@@ -69,12 +71,23 @@ const preTool = async (input: HookInput): Promise<void> => {
   }
 }
 
+const withObservedChange = (options: { readonly projectDir: string; readonly run: RunState }): RunState => {
+  const { projectDir, run } = options
+  if (run.phase !== 'red' || !productionChangedSinceLastLook(projectDir)) {
+    return run
+  }
+
+  const changed: RunState = { ...run, events: [...run.events, { kind: 'change' }] }
+  saveRun({ projectDir, run: changed })
+  return changed
+}
+
 const collectEvidence = async (options: { readonly projectDir: string; readonly run: RunState }): Promise<GreenEvidence> => {
   const { projectDir, run } = options
-  const after = await runAllTests(projectDir)
   return {
-    guardViolations: run.target ? evaluateGuard({ baseline: run.baseline, after, target: run.target }) : [],
-    changedTestFiles: changedFiles({ before: run.testHashes, after: hashProtectedFiles(projectDir) }),
+    after: await runAllTests(projectDir),
+    changedFiles: changedFiles({ before: run.fileHashes, after: hashProjectFiles(projectDir) }),
+    productionSources: readProductionSources(projectDir),
     failedChecks: failedChecks(projectDir),
   }
 }
@@ -98,7 +111,7 @@ const verifyReport = async (options: {
 
 const stop = async (input: HookInput): Promise<void> => {
   const projectDir = projectDirOf(input)
-  const run = loadRun({ projectDir, agentId: agentIdOf(input) })
+  const run = withObservedChange({ projectDir, run: loadRun({ projectDir, agentId: agentIdOf(input) }) })
   const decision = await verifyReport({ projectDir, run, report: textOf(input['last_assistant_message']) })
   if (!decision.allow) {
     blockStop(`[tdd-gate] You may not stop yet:\n${decision.reason}`)
